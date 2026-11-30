@@ -1,0 +1,6 @@
+{
+  "name": "TerraSpectra",
+  "description": "Hyperspectral crop stress detection and temporal NDVI forecasting with zero-leakage grouped validation, SHAP explainability, and multi-horizon forecasts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
