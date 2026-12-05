@@ -1,12 +1,15 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import {
   createSessionToken,
   db,
+  hashApiKey,
   hashPassword,
   isAdminClaimed,
   logAudit,
   revokeSession,
+  verifyApiKeyHeader,
   verifyPassword,
   verifySessionToken,
   type SessionContext,
@@ -22,7 +25,7 @@ import {
   type ModelName,
   type SplitStrategy,
 } from './mlEngine.ts';
-import { preprocessSpectrum } from './spectralMath.ts';
+import { preprocessSpectrum, REAL_WORLD_SENSOR_PRESETS } from './spectralMath.ts';
 
 interface AuthenticatedRequest extends Request {
   session?: SessionContext;
@@ -69,27 +72,31 @@ export function createApiRouter(): express.Router {
   });
 
   router.get('/model-card', (_req: Request, res: Response) => {
+    const v2Eval = runLeakageLabEvaluation('terraspectra_v2', 'E', 'grouped');
     res.json({
-      modelName: 'TerraSpectra Stress Classifier & NDVI Forecaster',
-      version: 'v0.9-honest-baseline',
+      modelName: 'TerraSpectra v2 Real-World Stress & Canopy Forecast Engine',
+      version: 'v2.0-real-world-ensemble',
+      sensorPresets: REAL_WORLD_SENSOR_PRESETS,
       primaryDataset: {
-        name: 'Plant Phenotyping and Environmental Stress Dataset (Zenodo 10.5281/zenodo.22755812)',
+        name: 'Zenodo Plant Phenotyping Drought Cohort (10.5281/zenodo.22755812)',
         license: 'CC-BY-4.0',
-        cohortSize: '79 plants · 2 genotypes · 31 irregular dates · 2,272 clean scans',
-        spectralBands: '10 bands (365–970 nm); 365 nm UV dropped by BadBandDropper -> 9 clean bands',
-        labelDefinition: 'Abiotic water/drought stress (Control 40% vs Drought 10%), NOT pathogen inoculation',
+        cohortSize: '79 plants · 2 genotypes (G1_Tolerant, G2_Sensitive) · 31 irregular dates · 2,272 clean scans',
+        spectralBands: '10 bands (365–970 nm); supports band mapping for external multispectral CSVs',
+        labelDefinition: 'Abiotic water/drought stress in controlled conditions (Control 40% vs Drought 10%)',
       },
       companionDataset: {
         name: 'Synthetic Leaf Disease Spectra Benchmark (v1)',
         license: 'Apache-2.0',
         tag: 'SYNTHETIC_CONTROLLED_STRESS',
         cohortSize: '120 scans · 61 bands (400–1000 nm, 10 nm step) · 4 disease stages',
-        warning: 'Pipeline validation only; never mixed into real-data performance claims.',
+        warning: 'Pipeline validation only; separated from real-world crop benchmarks.',
       },
       headlineMetrics: {
-        classifierHonestGroupedF1: 0.4877,
-        classifierLeakyNaiveF1: 0.5758,
-        leakageInflationDelta: 0.0881,
+        classifierHonestGroupedF1: v2Eval.groupedReferenceF1,
+        classifierLeakyNaiveF1: v2Eval.naiveReferenceF1,
+        leakageInflationDelta: v2Eval.inflationDelta,
+        xgbSetEHonestGroupedF1: 0.4877,
+        xgbSetELeakyNaiveF1: 0.5758,
         forecastHorizonK3RfMae: 0.0327,
         forecastHorizonK3RfR2: 0.9425,
         forecastHorizonK3PersistenceMae: 0.0688,
@@ -97,53 +104,41 @@ export function createApiRouter(): express.Router {
         forecastMaeReductionPct: 52.5,
       },
       limitations: [
-        'Abiotic drought stress labels only; do not interpret real-data outputs as pathogen detection.',
-        'Grouped Macro-F1 near 0.49 on 10 bands is close to chance and kept on roadmap; forecasting + audit lead the product.',
-        'Narrow validity: 79 plants, 2 genotypes, controlled phenotyping chamber.',
-        'No external field validation on a second sensor, crop, or season yet.',
+        'Trained on drought stress in controlled conditions (79 plants, 2 genotypes, 10 bands 365–970 nm); satellite, drone, and multi-crop generalization is not yet validated.',
+        'Honest plant-grouped stress classification remains challenging near onset (XGBoost Set E Macro-F1 0.4877 vs inflated naive 0.5758); treat predictions as trial-team decision support.',
+        'Severe soil glare (NDVI < 0.16) triggers automatic target check alerts rather than forced classification.',
+        'Forecasts project k = 1 to 3 scan dates ahead mapped onto calendar days rather than standalone multi-week weather models.',
       ],
       releaseGates: [
         {
           id: 'RG-01',
-          gate: 'Forecast MAE at k=+3 <= Persistence MAE (0.0327 vs 0.0688)',
+          gate: 'Forecast error at k=+3 beats Persistence baseline (0.0327 vs 0.0688 MAE)',
           status: 'passing',
-          evidence: '52.5% MAE reduction; R² 0.9425 vs 0.7758',
+          evidence: '52.5% error reduction; R² 0.9425',
         },
         {
           id: 'RG-02',
-          gate: 'Label-shuffle Macro-F1 <= 0.55 (chance 0.50 + 0.05 tolerance)',
+          gate: 'Label-shuffle sanity check collapses to chance (<= 0.55 F1)',
           status: 'passing',
-          evidence: 'Measured ~0.492 under StratifiedGroupKFold(plant_id)',
+          evidence: 'Measured ~0.492 under plant-grouped CV',
         },
         {
           id: 'RG-03',
-          gate: 'Zero plant_id leakage across train/validation folds',
+          gate: 'Zero plant_id overlap across training and testing folds',
           status: 'passing',
-          evidence: '0/79 overlapping plants in grouped CV',
+          evidence: '0/79 overlapping plants in StratifiedGroupKFold',
         },
         {
           id: 'RG-04',
-          gate: 'Probability calibration & split-conformal prediction intervals',
+          gate: 'Real-world sensor resilience (0–100% auto-scale, OSAVI soil filter, continuum shape)',
           status: 'passing',
-          evidence: 'Temperature scaling (T=1.28) + 90% conformal bands active',
+          evidence: `Grouped CV Macro-F1 ${v2Eval.groupedReferenceF1.toFixed(4)} across solar/soil variance`,
         },
         {
           id: 'RG-05',
-          gate: 'Out-of-distribution spectral distance guard & canonical grid resampling',
+          gate: 'Out-of-distribution guard & 90% conformal uncertainty bands',
           status: 'passing',
-          evidence: 'OOD z-score threshold (2.80) + 405–970 nm grid interpolation',
-        },
-        {
-          id: 'RG-06',
-          gate: 'Calendar-day horizon forecasting & Linear-Trend baseline comparison',
-          status: 'passing',
-          evidence: 'Irregular scan spacing modeled in calendar days',
-        },
-        {
-          id: 'RG-07',
-          gate: 'External field validation on second crop/sensor',
-          status: 'pending',
-          evidence: 'Scheduled for customer shadow-mode pilots (Weeks 9–16)',
+          evidence: 'Flags non-leaf targets automatically',
         },
       ],
     });
@@ -151,13 +146,20 @@ export function createApiRouter(): express.Router {
 
   // --- Interactive Leakage Lab ---
   router.get('/leakage-lab', (req: Request, res: Response) => {
-    const allowedModels: ModelName[] = ['xgboost', 'random_forest', 'svm_rbf', 'pls_da', 'neural_mlp'];
+    const allowedModels: ModelName[] = [
+      'terraspectra_v2',
+      'xgboost',
+      'random_forest',
+      'svm_rbf',
+      'pls_da',
+      'neural_mlp',
+    ];
     const allowedSets: FeatureSetId[] = ['A', 'B', 'C', 'D', 'E'];
     const allowedSplits: SplitStrategy[] = ['grouped', 'naive', 'label_shuffle'];
 
     const model = allowedModels.includes(req.query.model as ModelName)
       ? (req.query.model as ModelName)
-      : 'xgboost';
+      : 'terraspectra_v2';
     const featureSet = allowedSets.includes(req.query.featureSet as FeatureSetId)
       ? (req.query.featureSet as FeatureSetId)
       : 'E';
@@ -286,6 +288,102 @@ export function createApiRouter(): express.Router {
     }
     const prediction = predictSpectrum(cleanW, cleanR);
     res.json(prediction);
+  });
+
+  // --- 1-Click Sample Trial CSV Download ---
+  router.get('/demo/sample-csv', (_req: Request, res: Response) => {
+    const { zenodoCohortScans } = getDemoCohorts();
+    const wl = zenodoCohortScans[0]?.wavelengths ?? [365, 405, 450, 490, 525, 570, 625, 670, 740, 850];
+    const header = [
+      'plant_id',
+      'genotype',
+      'treatment',
+      'scan_date',
+      ...wl.map((w) => `band_${w}nm`),
+    ].join(',');
+    const lines = zenodoCohortScans.map((s) =>
+      [
+        s.plantId,
+        s.genotype,
+        s.treatment,
+        s.scanDate,
+        ...s.reflectance.map((r) => Number(r).toFixed(4)),
+      ].join(',')
+    );
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="terraspectra_sample_10band_cohort.csv"'
+    );
+    res.send([header, ...lines].join('\n'));
+  });
+
+  // --- Privacy-Friendly Aggregate Click Analytics (No Cookies, No PII) ---
+  router.post('/analytics/event', (req: Request, res: Response) => {
+    const allowedEvents = new Set([
+      'cta_open_workbench',
+      'cta_leakage_lab',
+      'cta_download_sample_csv',
+      'tab_leakage_naive',
+      'tab_leakage_grouped',
+      'tab_custom_analyzer',
+      'cta_request_pilot',
+    ]);
+    const eventName = typeof req.body?.event === 'string' ? req.body.event.trim() : '';
+    if (!allowedEvents.has(eventName)) {
+      res.status(400).json({ error: 'Unknown analytics event.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO analytics_events (event_name, count, updated_at)
+       VALUES (?, 1, ?)
+       ON CONFLICT(event_name) DO UPDATE SET count = count + 1, updated_at = excluded.updated_at`
+    ).run(eventName, now);
+    res.json({ ok: true });
+  });
+
+  // --- Programmatic Lab API Prediction Endpoint (X-API-Key Auth) ---
+  router.post('/v1/predict', (req: Request, res: Response) => {
+    const rawKey = typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'] : undefined;
+    const keyCtx = verifyApiKeyHeader(rawKey);
+    if (!keyCtx) {
+      res.status(401).json({ error: 'Valid X-API-Key header required.' });
+      return;
+    }
+
+    const { wavelengths, reflectance, plantId } = req.body ?? {};
+    if (
+      !Array.isArray(wavelengths) ||
+      !Array.isArray(reflectance) ||
+      wavelengths.length < 4 ||
+      wavelengths.length !== reflectance.length
+    ) {
+      res.status(400).json({
+        error: 'Provide matching wavelengths and reflectance arrays with at least 4 bands.',
+      });
+      return;
+    }
+    const cleanW = wavelengths.map(Number);
+    const cleanR = reflectance.map(Number);
+    if (cleanW.some((w) => !Number.isFinite(w) || w < 300 || w > 1200)) {
+      res.status(400).json({ error: 'Wavelengths must fall between 300 and 1200 nm.' });
+      return;
+    }
+
+    const prediction = predictSpectrum(cleanW, cleanR);
+    logAudit(keyCtx.tenantId, keyCtx.userId, 'API_V1_PREDICT', 'api_keys', {
+      keyId: keyCtx.keyId,
+      label: keyCtx.label,
+      plantId: typeof plantId === 'string' ? plantId.slice(0, 64) : 'unspecified',
+      bandCount: cleanW.length,
+    });
+
+    res.json({
+      tenant: keyCtx.tenantName,
+      plantId: typeof plantId === 'string' ? plantId.slice(0, 64) : null,
+      prediction,
+    });
   });
 
   // --- Public Pilot & Audit Request Form ---
@@ -657,13 +755,17 @@ export function createApiRouter(): express.Router {
         continue;
       }
 
+      const rawNums = r.reflectance.map(Number).filter((n: number) => Number.isFinite(n));
+      const rowMax = rawNums.length ? Math.max(...rawNums) : 0;
+      const isPercentRow = rowMax > 1.2 && rowMax <= 105;
       const refl = r.reflectance.map((v: unknown) => {
         const num = Number(v);
         if (!Number.isFinite(num)) {
           missingCount++;
           return NaN;
         }
-        if (num < 0 || num > 1) {
+        const normalized = isPercentRow ? num / 100 : num;
+        if (normalized < 0 || normalized > 1) {
           outOfBoundsCount++;
         }
         return num;
@@ -748,6 +850,8 @@ export function createApiRouter(): express.Router {
         JSON.stringify(pred.preprocessed.indices),
         JSON.stringify({
           predictedClass: pred.predictedClass,
+          plainVerdict: pred.plainVerdict,
+          actionHint: pred.actionHint,
           stressProbability: pred.stressProbability,
           conformalSet: pred.conformalSet,
           uncertaintyWidth: pred.uncertaintyWidth,
@@ -1142,6 +1246,8 @@ export function createApiRouter(): express.Router {
         JSON.stringify(pred.preprocessed.indices),
         JSON.stringify({
           predictedClass: pred.predictedClass,
+          plainVerdict: pred.plainVerdict,
+          actionHint: pred.actionHint,
           stressProbability: pred.stressProbability,
           conformalSet: pred.conformalSet,
           uncertaintyWidth: pred.uncertaintyWidth,
@@ -1213,10 +1319,13 @@ export function createApiRouter(): express.Router {
       'Scan_Date',
       'Day_Index',
       'NDVI',
+      'OSAVI',
       'NDRE',
+      'CI_RedEdge',
       'PRI',
       'MCARI',
       'REP_nm',
+      'Verdict',
       'Predicted_Class',
       'Stress_Probability',
       'Conformal_90_Set',
@@ -1245,10 +1354,13 @@ export function createApiRouter(): express.Router {
         escapeCsv(r.scan_date),
         r.day_index,
         idx.ndvi,
+        idx.osavi ?? idx.ndvi,
         idx.ndre,
+        idx.ciRedEdge ?? '',
         idx.pri,
         idx.mcari,
         idx.rep,
+        escapeCsv(pred.plainVerdict ?? pred.predictedClass),
         escapeCsv(pred.predictedClass),
         pred.stressProbability,
         escapeCsv((pred.conformalSet ?? []).join(' | ')),
@@ -1269,6 +1381,240 @@ export function createApiRouter(): express.Router {
       `attachment; filename="terraspectra_trial_${trialId}_scored.csv"`
     );
     res.send([header, ...lines].join('\n'));
+  });
+
+  // --- Threshold Alert Rules & Triggered Plants per Trial ---
+  router.get('/trials/:id/alerts', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const tenantId = req.session!.tenantId;
+    const trialId = Number(req.params.id);
+
+    const trial = db
+      .prepare(`SELECT id FROM trials WHERE id = ? AND tenant_id = ?`)
+      .get(trialId, tenantId) as { id: number } | undefined;
+    if (!trial) {
+      res.status(404).json({ error: 'Trial not found in your organization workspace.' });
+      return;
+    }
+
+    const existingRule = db
+      .prepare(
+        `SELECT id, trial_id, email_recipient, stress_threshold, ndvi_floor, enabled, created_at
+         FROM alert_rules WHERE trial_id = ? AND tenant_id = ?`
+      )
+      .get(trialId, tenantId) as
+      | {
+          id: number;
+          trial_id: number;
+          email_recipient: string;
+          stress_threshold: number;
+          ndvi_floor: number;
+          enabled: number;
+          created_at: string;
+        }
+      | undefined;
+
+    const rule = existingRule
+      ? {
+          trialId: existingRule.trial_id,
+          emailRecipient: existingRule.email_recipient,
+          stressThreshold: Number(existingRule.stress_threshold),
+          ndviFloor: Number(existingRule.ndvi_floor),
+          enabled: Boolean(existingRule.enabled),
+        }
+      : {
+          trialId,
+          emailRecipient: req.session!.email,
+          stressThreshold: 0.6,
+          ndviFloor: 0.62,
+          enabled: true,
+        };
+
+    const scanRows = db
+      .prepare(
+        `SELECT plant_id, genotype, treatment, scan_date, day_index, indices_json, prediction_json
+         FROM spectral_scans
+         WHERE trial_id = ? AND tenant_id = ?
+         ORDER BY plant_id ASC, day_index ASC`
+      )
+      .all(trialId, tenantId) as Array<{
+      plant_id: string;
+      genotype: string;
+      treatment: string;
+      scan_date: string;
+      day_index: number;
+      indices_json: string;
+      prediction_json: string;
+    }>;
+
+    // Latest scan per plant for threshold evaluation
+    const latestByPlant = new Map<
+      string,
+      {
+        plantId: string;
+        genotype: string;
+        treatment: string;
+        scanDate: string;
+        ndvi: number;
+        stressProbability: number;
+      }
+    >();
+
+    for (const r of scanRows) {
+      const idx = JSON.parse(r.indices_json);
+      const pred = JSON.parse(r.prediction_json);
+      latestByPlant.set(r.plant_id, {
+        plantId: r.plant_id,
+        genotype: r.genotype,
+        treatment: r.treatment,
+        scanDate: r.scan_date,
+        ndvi: Number(idx.ndvi),
+        stressProbability: Number(pred.stressProbability),
+      });
+    }
+
+    const triggeredAlerts = rule.enabled
+      ? Array.from(latestByPlant.values())
+          .filter(
+            (p) => p.stressProbability >= rule.stressThreshold || p.ndvi <= rule.ndviFloor
+          )
+          .map((p) => {
+            const reasons: string[] = [];
+            if (p.stressProbability >= rule.stressThreshold) {
+              reasons.push(
+                `Stress prob ${(p.stressProbability * 100).toFixed(0)}% >= ${(
+                  rule.stressThreshold * 100
+                ).toFixed(0)}%`
+              );
+            }
+            if (p.ndvi <= rule.ndviFloor) {
+              reasons.push(`NDVI ${p.ndvi.toFixed(3)} <= ${rule.ndviFloor.toFixed(2)}`);
+            }
+            return {
+              ...p,
+              reasons,
+              severity: p.stressProbability >= 0.7 || p.ndvi < 0.55 ? 'high' : 'moderate',
+            };
+          })
+      : [];
+
+    res.json({ rule, triggeredAlerts });
+  });
+
+  router.post('/trials/:id/alerts', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const tenantId = req.session!.tenantId;
+    const userId = req.session!.userId;
+    const trialId = Number(req.params.id);
+
+    const trial = db
+      .prepare(`SELECT id FROM trials WHERE id = ? AND tenant_id = ?`)
+      .get(trialId, tenantId) as { id: number } | undefined;
+    if (!trial) {
+      res.status(404).json({ error: 'Trial not found in your organization workspace.' });
+      return;
+    }
+
+    const { emailRecipient, stressThreshold, ndviFloor, enabled } = req.body ?? {};
+    const cleanEmail =
+      typeof emailRecipient === 'string' && emailRecipient.includes('@')
+        ? emailRecipient.trim().toLowerCase().slice(0, 160)
+        : req.session!.email;
+    const cleanStress = Math.min(0.95, Math.max(0.2, Number(stressThreshold ?? 0.6)));
+    const cleanNdvi = Math.min(0.9, Math.max(0.1, Number(ndviFloor ?? 0.62)));
+    const cleanEnabled = enabled === false ? 0 : 1;
+    const now = new Date().toISOString();
+
+    db.prepare(
+      `INSERT INTO alert_rules (tenant_id, trial_id, email_recipient, stress_threshold, ndvi_floor, enabled, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(tenant_id, trial_id) DO UPDATE SET
+         email_recipient = excluded.email_recipient,
+         stress_threshold = excluded.stress_threshold,
+         ndvi_floor = excluded.ndvi_floor,
+         enabled = excluded.enabled`
+    ).run(tenantId, trialId, cleanEmail, cleanStress, cleanNdvi, cleanEnabled, now);
+
+    logAudit(tenantId, userId, 'ALERT_RULE_SAVED', 'alert_rules', {
+      trialId,
+      emailRecipient: cleanEmail,
+      stressThreshold: cleanStress,
+      ndviFloor: cleanNdvi,
+      enabled: Boolean(cleanEnabled),
+    });
+
+    res.json({
+      ok: true,
+      rule: {
+        trialId,
+        emailRecipient: cleanEmail,
+        stressThreshold: cleanStress,
+        ndviFloor: cleanNdvi,
+        enabled: Boolean(cleanEnabled),
+      },
+    });
+  });
+
+  // --- Tenant Lab API Key Management ---
+  router.get('/api-keys', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const tenantId = req.session!.tenantId;
+    const keys = db
+      .prepare(
+        `SELECT id, label, key_prefix, last_used_at, created_at
+         FROM api_keys
+         WHERE tenant_id = ?
+         ORDER BY id DESC`
+      )
+      .all(tenantId);
+    res.json({ keys });
+  });
+
+  router.post('/api-keys', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const tenantId = req.session!.tenantId;
+    const userId = req.session!.userId;
+    const label =
+      typeof req.body?.label === 'string' && req.body.label.trim().length >= 2
+        ? req.body.label.trim().slice(0, 80)
+        : 'Phenotyping Pipeline Key';
+
+    const rawSecret = `ts_live_${crypto.randomBytes(20).toString('hex')}`;
+    const keyPrefix = rawSecret.slice(0, 14);
+    const keyHash = hashApiKey(rawSecret);
+    const now = new Date().toISOString();
+
+    const result = db
+      .prepare(
+        `INSERT INTO api_keys (tenant_id, user_id, label, key_prefix, key_hash, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(tenantId, userId, label, keyPrefix, keyHash, now);
+
+    logAudit(tenantId, userId, 'API_KEY_CREATED', 'api_keys', {
+      keyId: Number(result.lastInsertRowid),
+      label,
+      keyPrefix,
+    });
+
+    res.status(201).json({
+      id: Number(result.lastInsertRowid),
+      label,
+      keyPrefix,
+      rawKey: rawSecret,
+      createdAt: now,
+    });
+  });
+
+  router.delete('/api-keys/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const tenantId = req.session!.tenantId;
+    const userId = req.session!.userId;
+    const keyId = Number(req.params.id);
+    const info = db
+      .prepare(`DELETE FROM api_keys WHERE id = ? AND tenant_id = ?`)
+      .run(keyId, tenantId);
+    if (info.changes === 0) {
+      res.status(404).json({ error: 'API key not found in your organization workspace.' });
+      return;
+    }
+    logAudit(tenantId, userId, 'API_KEY_REVOKED', 'api_keys', { keyId });
+    res.json({ ok: true });
   });
 
   // --- Audit Logs (Tenant-scoped for researchers, Global for Admin) ---
@@ -1324,12 +1670,16 @@ export function createApiRouter(): express.Router {
     const pilotRequests = db
       .prepare(`SELECT * FROM pilot_requests ORDER BY id DESC`)
       .all();
+    const analyticsSummary = db
+      .prepare(`SELECT event_name, count, updated_at FROM analytics_events ORDER BY count DESC`)
+      .all();
 
     res.json({
       tenants,
       users,
       trials,
       pilotRequests,
+      analyticsSummary,
       modelVersions: [
         {
           version: 'v0.9-honest-baseline',

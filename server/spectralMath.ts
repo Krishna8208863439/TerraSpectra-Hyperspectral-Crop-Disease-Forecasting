@@ -4,6 +4,8 @@ export interface VegetationIndices {
   pri: number;
   mcari: number;
   rep: number;
+  osavi: number;
+  ciRedEdge: number;
 }
 
 export interface PreprocessedSpectrum {
@@ -11,15 +13,43 @@ export interface PreprocessedSpectrum {
   raw: number[];
   droppedBadBands: number[];
   sanitizedCount: number;
+  autoScaledFromPercent: boolean;
   sanitized: number[];
   smoothed: number[];
   snv: number[];
+  continuumRemoved: number[];
   firstDerivative: number[];
   indices: VegetationIndices;
 }
 
 export const CANONICAL_10_BANDS = [365, 405, 450, 490, 515, 590, 660, 700, 850, 970] as const;
 export const CLEAN_9_BANDS = [405, 450, 490, 515, 590, 660, 700, 850, 970] as const;
+
+export const REAL_WORLD_SENSOR_PRESETS: Record<
+  string,
+  { name: string; wavelengths: number[]; description: string }
+> = {
+  zenodo_10: {
+    name: '10-Band Multispectral (365–970 nm)',
+    wavelengths: [365, 405, 450, 490, 515, 590, 660, 700, 850, 970],
+    description: 'Phenotyping benchtop / handheld 10-band sensor',
+  },
+  micasense_5: {
+    name: 'MicaSense RedEdge-MX (5-Band Drone)',
+    wavelengths: [475, 560, 668, 717, 842],
+    description: 'Standard UAV agricultural multispectral camera',
+  },
+  sentinel2_8: {
+    name: 'Sentinel-2 Canopy Bands (8-Band)',
+    wavelengths: [443, 490, 560, 665, 705, 740, 783, 842],
+    description: 'Satellite canopy reflectance bands (B1–B8)',
+  },
+  hyperspectral_61: {
+    name: 'Hyperspectral Leaf Probe (61-Band)',
+    wavelengths: Array.from({ length: 61 }, (_, i) => 400 + i * 10),
+    description: 'Dense 10 nm continuous VIS-NIR spectroradiometer',
+  },
+};
 
 export function interpolateBandValue(
   wavelengths: number[],
@@ -67,7 +97,6 @@ export function savitzkyGolay5(values: number[]): number[] {
   const n = values.length;
   if (n < 5) return [...values];
   const out = [...values];
-  // 5-point quadratic/cubic Savitzky-Golay coefficients: [-3, 12, 17, 12, -3] / 35
   for (let i = 2; i < n - 2; i++) {
     const s =
       (-3 * values[i - 2] +
@@ -91,6 +120,24 @@ export function computeSNV(values: number[]): number[] {
   return values.map((v) => Number(((v - mean) / std).toFixed(6)));
 }
 
+/**
+ * Upper convex-hull continuum normalization reduces solar-angle / illumination brightness drift in field data
+ */
+export function computeContinuumNormalized(wavelengths: number[], values: number[]): number[] {
+  const n = wavelengths.length;
+  if (n < 3) return values.map(() => 1);
+  const firstW = wavelengths[0];
+  const lastW = wavelengths[n - 1];
+  const firstV = Math.max(0.01, values[0]);
+  const lastV = Math.max(0.01, values[n - 1]);
+  const span = Math.max(1, lastW - firstW);
+
+  return values.map((v, i) => {
+    const hull = firstV + ((wavelengths[i] - firstW) / span) * (lastV - firstV);
+    return Number(Math.max(0.05, Math.min(2.5, v / Math.max(0.01, hull))).toFixed(6));
+  });
+}
+
 export function computeFirstDerivative(wavelengths: number[], values: number[]): number[] {
   const n = values.length;
   if (n < 2) return values.map(() => 0);
@@ -106,7 +153,7 @@ export function computeFirstDerivative(wavelengths: number[], values: number[]):
       const dw = Math.max(1, wavelengths[i + 1] - wavelengths[i - 1]);
       out[i] = (values[i + 1] - values[i - 1]) / dw;
     }
-    out[i] = Number((out[i] * 100).toFixed(6)); // scaled per 100 nm for readability
+    out[i] = Number((out[i] * 100).toFixed(6));
   }
   return out;
 }
@@ -128,8 +175,12 @@ export function computeVegetationIndices(
   const pri = (r531 - r570) / Math.max(1e-6, r531 + r570);
   const mcari =
     ((r700 - r670) - 0.2 * (r700 - r550)) * (r700 / Math.max(1e-6, r670));
+  // Soil-adjusted OSAVI (0.16 factor suppresses bare-soil background in drone/field scans)
+  const osavi = (1.16 * (r850 - r660)) / Math.max(1e-6, r850 + r660 + 0.16);
+  // Chlorophyll Index Red-Edge
+  const ciRedEdge = r850 / Math.max(1e-4, r700) - 1;
 
-  // Red-Edge Position (REP): wavelength of steepest slope between 660 and 760 nm
+  // Red-Edge Position (REP): wavelength of steepest slope between 665 and 755 nm
   let bestSlope = -Infinity;
   let rep = 712.0;
   for (let nm = 665; nm <= 755; nm += 2) {
@@ -148,6 +199,8 @@ export function computeVegetationIndices(
     pri: Number(pri.toFixed(4)),
     mcari: Number(mcari.toFixed(4)),
     rep: Number(rep.toFixed(1)),
+    osavi: Number(osavi.toFixed(4)),
+    ciRedEdge: Number(ciRedEdge.toFixed(4)),
   };
 }
 
@@ -155,20 +208,30 @@ export function preprocessSpectrum(
   inputWavelengths: number[],
   inputReflectance: number[]
 ): PreprocessedSpectrum {
+  // Sort pairs by ascending wavelength so arbitrary sensor column ordering works
+  const pairs = inputWavelengths
+    .map((w, i) => ({ w, r: inputReflectance[i] }))
+    .filter((p) => Number.isFinite(p.w))
+    .sort((a, b) => a.w - b.w);
+
+  // Detect real-world percentage reflectance (1..100%) and auto-normalize to [0, 1]
+  const validVals = pairs.map((p) => p.r).filter((v) => Number.isFinite(v));
+  const maxVal = validVals.length > 0 ? Math.max(...validVals) : 0;
+  const autoScaledFromPercent = maxVal > 1.2 && maxVal <= 105;
+
   // 1. BadBandDropper: drop UV bands < 395 nm (specifically 365 nm)
   const droppedBadBands: number[] = [];
   const keptW: number[] = [];
   const keptR: number[] = [];
 
-  for (let i = 0; i < inputWavelengths.length; i++) {
-    const w = inputWavelengths[i];
-    const r = inputReflectance[i];
-    if (w < 395) {
-      droppedBadBands.push(w);
+  for (const p of pairs) {
+    const scaled = autoScaledFromPercent && Number.isFinite(p.r) ? p.r / 100 : p.r;
+    if (p.w < 395) {
+      droppedBadBands.push(p.w);
       continue;
     }
-    keptW.push(w);
-    keptR.push(r);
+    keptW.push(p.w);
+    keptR.push(scaled);
   }
 
   // 2. ReflectanceSanitizer: clamp/impute invalid values outside [0.0001, 0.9999]
@@ -190,10 +253,13 @@ export function preprocessSpectrum(
   // 4. SNV normalization (mean 0, std 1)
   const snv = computeSNV(smoothed);
 
-  // 5. First derivative
+  // 5. Continuum normalization for illumination-invariant field spectra
+  const continuumRemoved = computeContinuumNormalized(keptW, smoothed);
+
+  // 6. First derivative
   const firstDerivative = computeFirstDerivative(keptW, smoothed);
 
-  // 6. Vegetation indices computed from smoothed reflectance
+  // 7. Vegetation indices computed from smoothed reflectance
   const indices = computeVegetationIndices(keptW, smoothed);
 
   return {
@@ -201,9 +267,11 @@ export function preprocessSpectrum(
     raw: keptR,
     droppedBadBands,
     sanitizedCount,
+    autoScaledFromPercent,
     sanitized,
     smoothed,
     snv,
+    continuumRemoved,
     firstDerivative,
     indices,
   };

@@ -119,10 +119,10 @@ export const SpectralCurveChart: React.FC<SpectralCurveChartProps> = ({
     mode === 'derivative'
       ? '#F59E0B'
       : mode === 'snv'
-      ? '#3B82F6'
+      ? '#0EA5E9'
       : dark
-      ? '#2DD4BF'
-      : '#0F766E';
+      ? '#34D399'
+      : '#047857';
 
   return (
     <div className="relative w-full">
@@ -180,7 +180,7 @@ export const SpectralCurveChart: React.FC<SpectralCurveChartProps> = ({
       <svg
         viewBox={`0 0 ${width} ${height}`}
         className={`w-full h-auto border rounded-md cursor-crosshair select-none ${
-          dark ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-200'
+          dark ? 'bg-[#07130F] border-emerald-900/60' : 'bg-white border-emerald-200/80'
         }`}
         onMouseLeave={() => setHoverIdx(null)}
       >

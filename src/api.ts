@@ -1,4 +1,7 @@
 import type {
+  AlertRuleConfig,
+  AnalyticsSummaryItem,
+  ApiKeyRecord,
   DatasetAuditReport,
   DemoSample,
   EarlyDetectionCohortResponse,
@@ -13,6 +16,7 @@ import type {
   SplitStrategy,
   TrialRecord,
   TrialScanRecord,
+  TriggeredAlertItem,
 } from './types';
 
 // In-memory Bearer session token (never persisted in localStorage/sessionStorage)
@@ -77,6 +81,23 @@ export const api = {
     }),
 
   getModelCard: () => apiRequest<ModelCardData>('/api/model-card'),
+
+  trackEvent: (event: string) => {
+    void fetch('/api/analytics/event', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ event }),
+    }).catch(() => {});
+  },
+
+  downloadSampleCsv: () => {
+    const a = document.createElement('a');
+    a.href = '/api/demo/sample-csv';
+    a.download = 'terraspectra_sample_10band_cohort.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  },
 
   submitPilotRequest: (payload: {
     fullName: string;
@@ -291,6 +312,7 @@ export const api = {
         forecastK3Mae: number | null;
         status: string;
       }>;
+      analyticsSummary?: AnalyticsSummaryItem[];
     }>('/api/admin/overview'),
 
   updatePilotStatus: (id: number, status: string) =>
@@ -301,4 +323,32 @@ export const api = {
 
   auditTrial: (trialId: number) =>
     apiRequest<DatasetAuditReport>(`/api/trials/${trialId}/audit`),
+
+  getTrialAlerts: (trialId: number) =>
+    apiRequest<{ rule: AlertRuleConfig; triggeredAlerts: TriggeredAlertItem[] }>(
+      `/api/trials/${trialId}/alerts`
+    ),
+
+  saveTrialAlerts: (trialId: number, payload: Omit<AlertRuleConfig, 'trialId'>) =>
+    apiRequest<{ ok: boolean; rule: AlertRuleConfig }>(`/api/trials/${trialId}/alerts`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getApiKeys: () => apiRequest<{ keys: ApiKeyRecord[] }>('/api/api-keys'),
+
+  createApiKey: (label: string) =>
+    apiRequest<{
+      id: number;
+      label: string;
+      keyPrefix: string;
+      rawKey: string;
+      createdAt: string;
+    }>('/api/api-keys', {
+      method: 'POST',
+      body: JSON.stringify({ label }),
+    }),
+
+  revokeApiKey: (id: number) =>
+    apiRequest<{ ok: boolean }>(`/api/api-keys/${id}`, { method: 'DELETE' }),
 };

@@ -1,4 +1,10 @@
-export type ModelName = 'xgboost' | 'random_forest' | 'svm_rbf' | 'pls_da' | 'neural_mlp';
+export type ModelName =
+  | 'terraspectra_v2'
+  | 'xgboost'
+  | 'random_forest'
+  | 'svm_rbf'
+  | 'pls_da'
+  | 'neural_mlp';
 export type FeatureSetId = 'A' | 'B' | 'C' | 'D' | 'E';
 export type SplitStrategy = 'grouped' | 'naive' | 'label_shuffle';
 
@@ -17,6 +23,8 @@ export interface VegetationIndices {
   pri: number;
   mcari: number;
   rep: number;
+  osavi?: number;
+  ciRedEdge?: number;
 }
 
 export interface PreprocessedSpectrum {
@@ -24,9 +32,11 @@ export interface PreprocessedSpectrum {
   raw: number[];
   droppedBadBands: number[];
   sanitizedCount: number;
+  autoScaledFromPercent?: boolean;
   sanitized: number[];
   smoothed: number[];
   snv: number[];
+  continuumRemoved?: number[];
   firstDerivative: number[];
   indices: VegetationIndices;
 }
@@ -40,6 +50,9 @@ export interface ShapContribution {
 
 export interface PredictionResult {
   predictedClass: 'Control (Healthy)' | 'Drought Stress';
+  plainVerdict?: string;
+  actionHint?: string;
+  modelVersion?: string;
   stressProbability: number;
   rawScore?: number;
   calibrationNote?: string;
@@ -98,6 +111,7 @@ export interface ForecastResponse {
     leadTimeDays: number | null;
     status: 'early_warning_achieved' | 'onset_coincident' | 'no_stress_detected';
   };
+  recommendedAction?: string;
 }
 
 export interface LeakageLabResult {
@@ -178,6 +192,8 @@ export interface TrialScanRecord {
   indices: VegetationIndices;
   prediction: {
     predictedClass: 'Control (Healthy)' | 'Drought Stress';
+    plainVerdict?: string;
+    actionHint?: string;
     stressProbability: number;
     conformalSet: string[];
     uncertaintyWidth: number;
@@ -229,6 +245,8 @@ export interface ModelCardData {
     classifierHonestGroupedF1: number;
     classifierLeakyNaiveF1: number;
     leakageInflationDelta: number;
+    xgbSetEHonestGroupedF1?: number;
+    xgbSetELeakyNaiveF1?: number;
     forecastHorizonK3RfMae: number;
     forecastHorizonK3RfR2: number;
     forecastHorizonK3PersistenceMae: number;
@@ -269,5 +287,38 @@ export interface DatasetAuditReport {
   riskLevel: 'HIGH' | 'MODERATE' | 'LOW';
   findings: Array<{ severity: 'critical' | 'warning' | 'pass'; title: string; detail: string }>;
   remediationSteps: string[];
+}
+
+export interface AlertRuleConfig {
+  trialId: number;
+  emailRecipient: string;
+  stressThreshold: number;
+  ndviFloor: number;
+  enabled: boolean;
+}
+
+export interface TriggeredAlertItem {
+  plantId: string;
+  genotype: string;
+  treatment: string;
+  scanDate: string;
+  ndvi: number;
+  stressProbability: number;
+  reasons: string[];
+  severity: 'high' | 'moderate';
+}
+
+export interface ApiKeyRecord {
+  id: number;
+  label: string;
+  key_prefix: string;
+  last_used_at: string | null;
+  created_at: string;
+}
+
+export interface AnalyticsSummaryItem {
+  event_name: string;
+  count: number;
+  updated_at: string;
 }
 

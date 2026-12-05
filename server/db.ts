@@ -126,6 +126,55 @@ export function logAudit(
   ).run(tenantId, userId, action, resource, JSON.stringify(details), new Date().toISOString());
 }
 
+export function hashApiKey(rawKey: string): string {
+  return crypto.createHash('sha256').update(rawKey).digest('hex');
+}
+
+export interface ApiKeyContext {
+  keyId: number;
+  tenantId: number;
+  tenantName: string;
+  userId: number;
+  label: string;
+}
+
+export function verifyApiKeyHeader(rawKey: string | undefined): ApiKeyContext | null {
+  if (!rawKey || !rawKey.startsWith('ts_live_') || rawKey.length < 24) return null;
+  const candidateHash = hashApiKey(rawKey.trim());
+  const prefix = rawKey.trim().slice(0, 14);
+  const rows = db
+    .prepare(
+      `SELECT k.id, k.tenant_id, k.user_id, k.label, k.key_hash, t.name as tenant_name
+       FROM api_keys k
+       JOIN tenants t ON t.id = k.tenant_id
+       WHERE k.key_prefix = ?`
+    )
+    .all(prefix) as Array<{
+    id: number;
+    tenant_id: number;
+    user_id: number;
+    label: string;
+    key_hash: string;
+    tenant_name: string;
+  }>;
+
+  const candBuf = Buffer.from(candidateHash, 'hex');
+  for (const row of rows) {
+    const storedBuf = Buffer.from(row.key_hash, 'hex');
+    if (candBuf.length === storedBuf.length && crypto.timingSafeEqual(candBuf, storedBuf)) {
+      db.prepare(`UPDATE api_keys SET last_used_at = ? WHERE id = ?`).run(new Date().toISOString(), row.id);
+      return {
+        keyId: row.id,
+        tenantId: row.tenant_id,
+        tenantName: row.tenant_name,
+        userId: row.user_id,
+        label: row.label,
+      };
+    }
+  }
+  return null;
+}
+
 export function isAdminClaimed(): boolean {
   if (process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim().length > 0) {
     return true;
@@ -230,6 +279,39 @@ export function initializeDatabase(): void {
       details_json TEXT NOT NULL DEFAULT '{}',
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS alert_rules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER NOT NULL,
+      trial_id INTEGER NOT NULL,
+      email_recipient TEXT NOT NULL DEFAULT '',
+      stress_threshold REAL NOT NULL DEFAULT 0.60,
+      ndvi_floor REAL NOT NULL DEFAULT 0.62,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      UNIQUE(tenant_id, trial_id),
+      FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE,
+      FOREIGN KEY (trial_id) REFERENCES trials(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS api_keys (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      label TEXT NOT NULL,
+      key_prefix TEXT NOT NULL,
+      key_hash TEXT NOT NULL,
+      last_used_at TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS analytics_events (
+      event_name TEXT PRIMARY KEY,
+      count INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
   `);
 
   // Seed default non-admin sandbox tenant & researcher account if empty
@@ -307,6 +389,8 @@ export function initializeDatabase(): void {
         JSON.stringify(pred.preprocessed.indices),
         JSON.stringify({
           predictedClass: pred.predictedClass,
+          plainVerdict: pred.plainVerdict,
+          actionHint: pred.actionHint,
           stressProbability: pred.stressProbability,
           conformalSet: pred.conformalSet,
           uncertaintyWidth: pred.uncertaintyWidth,
@@ -358,6 +442,8 @@ export function initializeDatabase(): void {
         JSON.stringify(pred.preprocessed.indices),
         JSON.stringify({
           predictedClass: pred.predictedClass,
+          plainVerdict: pred.plainVerdict,
+          actionHint: pred.actionHint,
           stressProbability: pred.stressProbability,
           conformalSet: pred.conformalSet,
           uncertaintyWidth: pred.uncertaintyWidth,

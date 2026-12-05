@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Upload, FileSpreadsheet, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { Upload, FileSpreadsheet, CheckCircle2, AlertTriangle, Download } from 'lucide-react';
 import { api } from '../api';
 
 interface UploadWizardProps {
@@ -54,6 +54,14 @@ TR-102,G2_Sensitive,Drought,2026-06-01,0.045,0.044,0.051,0.063,0.141,0.118,0.064
 TR-102,G2_Sensitive,Drought,2026-06-04,0.072,0.049,0.057,0.070,0.135,0.129,0.084,0.219,0.468,0.478
 TR-102,G2_Sensitive,Drought,2026-06-08,0.031,0.053,0.063,0.077,0.130,0.139,0.104,0.233,0.432,0.443
 TR-102,G2_Sensitive,Drought,2026-06-11,0.088,0.057,0.068,0.082,0.126,0.146,0.119,0.244,0.408,0.419`;
+
+const MICASENSE_DRONE_CSV = `Plant_ID,Genotype,Treatment,Scan_Date,B475_Blue,B560_Green,B668_Red,B717_RedEdge,B842_NIR
+PLOT-A1,Hybrid_Maize_1,Irrigated,2026-07-01,5.2,14.2,5.6,24.5,52.2
+PLOT-A1,Hybrid_Maize_1,Irrigated,2026-07-05,5.3,14.0,5.8,24.1,51.9
+PLOT-A1,Hybrid_Maize_1,Irrigated,2026-07-09,5.1,14.5,5.5,24.8,52.8
+PLOT-B4,Hybrid_Maize_2,Dryland,2026-07-01,5.6,13.9,6.5,25.0,49.5
+PLOT-B4,Hybrid_Maize_2,Dryland,2026-07-05,6.5,13.3,9.2,26.4,44.8
+PLOT-B4,Hybrid_Maize_2,Dryland,2026-07-09,7.4,12.8,12.2,27.5,39.5`;
 
 export const UploadWizard: React.FC<UploadWizardProps> = ({ onUploaded, onCancel }) => {
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -125,9 +133,9 @@ export const UploadWizard: React.FC<UploadWizardProps> = ({ onUploaded, onCancel
     }
   };
 
-  const handleLoadSample = () => {
+  const handleLoadSample = (template: string) => {
     setParseError(null);
-    const csv = parseCsvText(SAMPLE_CSV_TEMPLATE);
+    const csv = parseCsvText(template);
     setParsed(csv);
     autoMapColumns(csv);
     setStep(3);
@@ -283,13 +291,23 @@ export const UploadWizard: React.FC<UploadWizardProps> = ({ onUploaded, onCancel
             />
           </div>
 
-          <div className="p-4 bg-slate-50 border border-slate-200 rounded-md space-y-3 text-xs">
-            <label className="flex items-start gap-2.5 cursor-pointer">
+          <div className="p-4 bg-emerald-50/60 border border-emerald-200 rounded-md space-y-3 text-xs">
+            <div className="font-semibold text-emerald-950">
+              Privacy & Data-Retention Statement
+            </div>
+            <p className="text-slate-700 leading-relaxed">
+              Uploaded trial CSVs are stored solely inside your organization&apos;s tenant-isolated
+              database partition and automatically expire after your chosen retention period. Your
+              spectral files are never shared across tenants or used to train models unless you
+              explicitly opt in below.
+            </p>
+
+            <label className="flex items-start gap-2.5 cursor-pointer pt-1">
               <input
                 type="checkbox"
                 checked={consentAgreed}
                 onChange={(e) => setConsentAgreed(e.target.checked)}
-                className="mt-0.5 accent-teal-700"
+                className="mt-0.5 accent-emerald-700"
               />
               <span className="text-slate-800">
                 <strong>Required Data-Processing Consent:</strong> I confirm this organization owns
@@ -303,9 +321,9 @@ export const UploadWizard: React.FC<UploadWizardProps> = ({ onUploaded, onCancel
                 type="checkbox"
                 checked={retrainingOptIn}
                 onChange={(e) => setRetrainingOptIn(e.target.checked)}
-                className="mt-0.5 accent-teal-700"
+                className="mt-0.5 accent-emerald-700"
               />
-              <span className="text-slate-600">
+              <span className="text-slate-700">
                 Optional: Opt in to allow de-identified spectra to improve future TerraSpectra
                 calibration models (defaults to OFF).
               </span>
@@ -318,7 +336,7 @@ export const UploadWizard: React.FC<UploadWizardProps> = ({ onUploaded, onCancel
                 onChange={(e) => setIsSynthetic(e.target.checked)}
                 className="mt-0.5 accent-amber-700"
               />
-              <span className="text-slate-600">
+              <span className="text-slate-700">
                 Mark dataset as <code className="font-mono">SYNTHETIC_CONTROLLED_STRESS</code> (must
                 be checked for simulated spectra).
               </span>
@@ -329,7 +347,7 @@ export const UploadWizard: React.FC<UploadWizardProps> = ({ onUploaded, onCancel
             <button
               type="button"
               onClick={onCancel}
-              className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900"
+              className="px-4 py-2 text-xs font-medium text-slate-700 hover:text-slate-900"
             >
               Cancel
             </button>
@@ -337,7 +355,7 @@ export const UploadWizard: React.FC<UploadWizardProps> = ({ onUploaded, onCancel
               type="button"
               disabled={!consentAgreed || trialName.trim().length < 2}
               onClick={() => setStep(2)}
-              className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-40"
+              className="px-4 py-2 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded-md disabled:opacity-40"
             >
               Continue to CSV Upload
             </button>
@@ -366,22 +384,40 @@ export const UploadWizard: React.FC<UploadWizardProps> = ({ onUploaded, onCancel
             <input type="file" accept=".csv,text/csv" onChange={handleFileChange} className="hidden" />
           </label>
 
-          <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-slate-200">
-            <button
-              type="button"
-              onClick={handleLoadSample}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md"
-            >
-              <FileSpreadsheet className="w-4 h-4" />
-              Load Sample 10-Band Trial CSV (8 Scans, 2 Plants)
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleLoadSample(SAMPLE_CSV_TEMPLATE)}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                Load 10-Band Trial CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => handleLoadSample(MICASENSE_DRONE_CSV)}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                Load 5-Band Mapping Example (0–100%)
+              </button>
+              <button
+                type="button"
+                onClick={() => api.downloadSampleCsv()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-900 hover:underline"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download Sample CSV
+              </button>
+            </div>
 
             <button
               type="button"
               onClick={() => setStep(1)}
-              className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900"
+              className="px-4 py-2 text-xs font-medium text-slate-700 hover:text-slate-900"
             >
-              ← Back to Consent
+              ← Back
             </button>
           </div>
         </div>
@@ -565,10 +601,10 @@ export const UploadWizard: React.FC<UploadWizardProps> = ({ onUploaded, onCancel
                 type="button"
                 disabled={submitting || enabledBands.length < 4}
                 onClick={handleSubmitUpload}
-                className="inline-flex items-center gap-2 px-5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50"
+                className="inline-flex items-center gap-2 px-5 py-2 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded-md disabled:opacity-50"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                {submitting ? 'Validating & Scoring...' : 'Import, Preprocess & Score Trial'}
+                {submitting ? 'Validating & Scoring...' : 'Import & Analyze Trial'}
               </button>
             </div>
           </div>

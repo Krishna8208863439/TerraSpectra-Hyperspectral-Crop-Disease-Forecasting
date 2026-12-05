@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">
+  <rect width="1200" height="630" fill="#062C22"/>
+  <rect x="48" y="48" width="1104" height="534" rx="20" fill="#0B3B2E" stroke="#10B981" stroke-opacity="0.35" stroke-width="2"/>
+  <path d="M96 140 C96 105, 125 80, 160 80 C160 115, 130 140, 96 140 Z" fill="#34D399"/>
+  <text x="180" y="124" fill="#ECFDF5" font-family="Plus Jakarta Sans, system-ui, sans-serif" font-size="34" font-weight="700">TerraSpectra</text>
+  <text x="96" y="216" fill="#FFFFFF" font-family="Plus Jakarta Sans, system-ui, sans-serif" font-size="52" font-weight="700">Catch crop water stress earlier,</text>
+  <text x="96" y="280" fill="#6EE7B7" font-family="Plus Jakarta Sans, system-ui, sans-serif" font-size="52" font-weight="700">with validation you can trust.</text>
+  <text x="96" y="348" fill="#A7F3D0" font-family="DM Sans, system-ui, sans-serif" font-size="24">Plant-grouped validation (StratifiedGroupKFold by plant_id) · Next-scan NDVI forecasts · Spectral CSV auditing</text>
+  <rect x="96" y="410" width="1008" height="120" rx="12" fill="#062C22" stroke="#10B981" stroke-opacity="0.25"/>
+  <text x="130" y="458" fill="#6EE7B7" font-family="JetBrains Mono, monospace" font-size="20" font-weight="600">0.5758 Leaky  →  0.4877 Honest Grouped F1</text>
+  <text x="130" y="498" fill="#D1FAE5" font-family="DM Sans, system-ui, sans-serif" font-size="18">Trained on drought stress in controlled conditions · 79 plants · 2 genotypes · 10 bands (365–970 nm)</text>
+</svg>

@@ -3,10 +3,15 @@ import {
   Activity,
   AlertTriangle,
   BarChart3,
+  Bell,
+  Check,
   Clock,
+  Copy,
   Download,
   FileText,
   FolderKanban,
+  Grid3x3,
+  KeyRound,
   LogOut,
   Menu,
   Plus,
@@ -18,6 +23,8 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type {
+  AlertRuleConfig,
+  ApiKeyRecord,
   DatasetAuditReport,
   EarlyDetectionCohortResponse,
   ForecastResponse,
@@ -26,16 +33,20 @@ import type {
   SessionInfo,
   TrialRecord,
   TrialScanRecord,
+  TriggeredAlertItem,
 } from '../types';
 import { NdviForecastChart, ShapAttributionChart, SpectralCurveChart } from './Charts';
 import { UploadWizard } from './UploadWizard';
 
 type WorkbenchTab =
   | 'trials'
+  | 'heatmap'
   | 'prediction'
   | 'forecast'
   | 'explorer'
   | 'early_detection'
+  | 'alerts'
+  | 'api_access'
   | 'batch_export'
   | 'model_card'
   | 'admin';
@@ -116,6 +127,21 @@ export const Workbench: React.FC<WorkbenchProps> = ({
     ReturnType<typeof api.getAdminOverview>
   > | null>(null);
 
+  // Stress Heatmap filter
+  const [heatmapGenotypeFilter, setHeatmapGenotypeFilter] = useState<string>('');
+
+  // Threshold Alerts state
+  const [alertRule, setAlertRule] = useState<AlertRuleConfig | null>(null);
+  const [triggeredAlerts, setTriggeredAlerts] = useState<TriggeredAlertItem[]>([]);
+  const [savingAlertRule, setSavingAlertRule] = useState(false);
+  const [alertSaveNotice, setAlertSaveNotice] = useState<string | null>(null);
+
+  // Lab API Access state
+  const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
+  const [newKeyLabel, setNewKeyLabel] = useState('Phenotyping LIMS Pipeline');
+  const [freshRawKey, setFreshRawKey] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState(false);
+
   const loadTrials = async (selectId?: number) => {
     setLoadingTrials(true);
     try {
@@ -191,10 +217,28 @@ export const Workbench: React.FC<WorkbenchProps> = ({
       .catch(() => setCompareForecastData(null));
   }, [selectedTrialId, comparePlantId, forecastPlantId, ablationMode]);
 
-  // Fetch early detection when tab is open
+  // Fetch early detection, alerts, API keys, or admin overview when tab opens
   useEffect(() => {
     if (activeTab === 'early_detection' && selectedTrialId) {
       api.getEarlyDetection(selectedTrialId).then(setEarlyCohort).catch(() => setEarlyCohort(null));
+    }
+    if (activeTab === 'alerts' && selectedTrialId) {
+      api
+        .getTrialAlerts(selectedTrialId)
+        .then((res) => {
+          setAlertRule(res.rule);
+          setTriggeredAlerts(res.triggeredAlerts);
+        })
+        .catch(() => {
+          setAlertRule(null);
+          setTriggeredAlerts([]);
+        });
+    }
+    if (activeTab === 'api_access') {
+      api
+        .getApiKeys()
+        .then((res) => setApiKeys(res.keys))
+        .catch(() => setApiKeys([]));
     }
     if (activeTab === 'admin') {
       api
@@ -284,10 +328,13 @@ export const Workbench: React.FC<WorkbenchProps> = ({
 
   const navItems: Array<{ id: WorkbenchTab; label: string; icon: React.ReactNode }> = [
     { id: 'trials', label: 'Trials & Upload', icon: <FolderKanban className="w-4 h-4" /> },
+    { id: 'heatmap', label: 'Plant Heatmap', icon: <Grid3x3 className="w-4 h-4" /> },
     { id: 'prediction', label: 'Prediction & SHAP', icon: <Activity className="w-4 h-4" /> },
-    { id: 'forecast', label: 'NDVI Forecast', icon: <BarChart3 className="w-4 h-4" /> },
+    { id: 'forecast', label: 'Next-Scan Forecast', icon: <BarChart3 className="w-4 h-4" /> },
     { id: 'explorer', label: 'Spectrum Explorer', icon: <Sliders className="w-4 h-4" /> },
-    { id: 'early_detection', label: 'Early Detection', icon: <Clock className="w-4 h-4" /> },
+    { id: 'early_detection', label: 'Early Warning Audit', icon: <Clock className="w-4 h-4" /> },
+    { id: 'alerts', label: 'Threshold Alerts', icon: <Bell className="w-4 h-4" /> },
+    { id: 'api_access', label: 'Lab API Access', icon: <KeyRound className="w-4 h-4" /> },
     { id: 'batch_export', label: 'Batch & Export', icon: <Download className="w-4 h-4" /> },
     { id: 'model_card', label: 'Model Card', icon: <FileText className="w-4 h-4" /> },
     { id: 'admin', label: 'Audit & Admin', icon: <Shield className="w-4 h-4" /> },
@@ -298,6 +345,8 @@ export const Workbench: React.FC<WorkbenchProps> = ({
     : activeScan
     ? {
         predictedClass: activeScan.prediction.predictedClass,
+        plainVerdict: activeScan.prediction.plainVerdict,
+        actionHint: activeScan.prediction.actionHint,
         stressProbability: activeScan.prediction.stressProbability,
         conformalSet: activeScan.prediction.conformalSet,
         uncertaintyWidth: activeScan.prediction.uncertaintyWidth,
@@ -310,23 +359,23 @@ export const Workbench: React.FC<WorkbenchProps> = ({
     : null;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+    <div className="min-h-screen bg-[#F6FAF7] text-slate-900 flex">
       {/* Left Sidebar (Desktop 256px) */}
-      <aside className="hidden lg:flex lg:w-64 lg:flex-col bg-white border-r border-slate-200 shrink-0 no-print">
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+      <aside className="hidden lg:flex lg:w-64 lg:flex-col bg-white border-r border-emerald-200/70 shrink-0 no-print">
+        <div className="px-5 py-4 border-b border-emerald-200/70 flex items-center justify-between">
           <button
             type="button"
             onClick={onExitToPublic}
-            className="text-base font-bold tracking-tight text-slate-900 hover:text-teal-800 whitespace-nowrap"
+            className="text-base font-bold tracking-tight text-emerald-950 hover:text-emerald-700 whitespace-nowrap"
           >
             TerraSpectra
           </button>
           <span className="text-[11px] font-mono text-slate-500 uppercase">{session.role}</span>
         </div>
 
-        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70">
-          <div className="text-[11px] text-slate-500">Isolated Tenant</div>
-          <div className="text-xs font-semibold text-slate-900 truncate">{session.tenantName}</div>
+        <div className="px-4 py-3 border-b border-emerald-100 bg-emerald-50/40">
+          <div className="text-[11px] text-slate-500">Workspace</div>
+          <div className="text-xs font-semibold text-emerald-950 truncate">{session.tenantName}</div>
           <div className="text-[11px] text-slate-500 truncate">{session.email}</div>
         </div>
 
@@ -343,8 +392,8 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                 }}
                 className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                   active
-                    ? 'bg-teal-50 text-teal-900 border border-teal-200'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-transparent'
+                    ? 'bg-emerald-50 text-emerald-950 border border-emerald-200 font-semibold'
+                    : 'text-slate-600 hover:text-emerald-950 hover:bg-emerald-50/50 border border-transparent'
                 }`}
               >
                 {item.icon}
@@ -463,7 +512,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                 setActiveTab('trials');
                 setShowUploadWizard(true);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded-md whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
               Upload CSV
@@ -826,17 +875,27 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-5 gap-2">
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
                       {[
+                        {
+                          label: 'OSAVI',
+                          val: (
+                            displayedPrediction.preprocessed.indices.osavi ??
+                            displayedPrediction.preprocessed.indices.ndvi
+                          ).toFixed(3),
+                        },
                         { label: 'NDVI', val: displayedPrediction.preprocessed.indices.ndvi.toFixed(3) },
                         { label: 'NDRE', val: displayedPrediction.preprocessed.indices.ndre.toFixed(3) },
+                        {
+                          label: 'CI-RE',
+                          val: (displayedPrediction.preprocessed.indices.ciRedEdge ?? 1.2).toFixed(2),
+                        },
                         { label: 'PRI', val: displayedPrediction.preprocessed.indices.pri.toFixed(3) },
-                        { label: 'MCARI', val: displayedPrediction.preprocessed.indices.mcari.toFixed(3) },
                         { label: 'REP', val: `${displayedPrediction.preprocessed.indices.rep.toFixed(1)}nm` },
                       ].map((i) => (
-                        <div key={i.label} className="p-2.5 bg-slate-50 border border-slate-200 rounded text-center">
+                        <div key={i.label} className="p-2 bg-slate-50 border border-slate-200 rounded text-center">
                           <div className="text-[11px] text-slate-500">{i.label}</div>
-                          <div className="text-sm font-mono font-semibold tabular-nums text-slate-900">
+                          <div className="text-xs font-mono font-semibold tabular-nums text-slate-900">
                             {i.val}
                           </div>
                         </div>
@@ -848,15 +907,15 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                     <div className="flex items-start justify-between pb-4 border-b border-slate-200">
                       <div>
                         <div className="text-xs text-slate-500">
-                          Reference Label: {activeScan.treatment}
+                          Reference: {activeScan.treatment}
                         </div>
-                        <div className="text-lg font-bold text-slate-900 mt-0.5">
-                          {displayedPrediction.predictedClass}
+                        <div className="text-lg font-bold text-emerald-950 mt-0.5">
+                          {displayedPrediction.plainVerdict || displayedPrediction.predictedClass}
                         </div>
                       </div>
                       <div className="text-right">
-                        <div className="text-xs text-slate-500">Calibrated Prob.</div>
-                        <div className="text-2xl font-mono font-bold tabular-nums text-teal-800">
+                        <div className="text-xs text-slate-500">Stress Risk</div>
+                        <div className="text-2xl font-mono font-bold tabular-nums text-emerald-800">
                           {(displayedPrediction.stressProbability * 100).toFixed(1)}%
                         </div>
                       </div>
@@ -874,17 +933,17 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                       </div>
 
                       <div className="p-3 bg-slate-50 border border-slate-200 rounded">
-                        <div className="text-slate-500">OOD Guard Distance</div>
+                        <div className="text-slate-500">Sensor Target Check</div>
                         <div
                           className={`font-mono font-semibold mt-1 ${
                             displayedPrediction.oodStatus === 'in_distribution'
-                              ? 'text-teal-800'
+                              ? 'text-emerald-800'
                               : 'text-amber-700'
                           }`}
                         >
                           z = {(displayedPrediction.oodScore ?? 0).toFixed(2)} (
                           {displayedPrediction.oodStatus === 'in_distribution'
-                            ? 'Nominal'
+                            ? 'Valid Leaf'
                             : displayedPrediction.oodStatus}
                           )
                         </div>
@@ -898,17 +957,16 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                           : displayedPrediction.conformalSet.length > 1 ||
                             displayedPrediction.predictedClass === 'Drought Stress'
                           ? 'bg-amber-50 border-amber-200 text-amber-950'
-                          : 'bg-teal-50/80 border-teal-200 text-teal-950'
+                          : 'bg-emerald-50 border-emerald-200 text-emerald-950'
                       }`}
                     >
                       <div className="font-semibold">
-                        {displayedPrediction.oodStatus === 'out_of_distribution'
-                          ? 'OOD / Sensor Calibration Alert'
-                          : displayedPrediction.conformalSet.length > 1
-                          ? 'Ambiguous Conformal Set — Re-Scan in 48–72h'
-                          : displayedPrediction.predictedClass === 'Drought Stress'
-                          ? 'Stress Action Flagged — Inspect Irrigation & Red-Edge'
-                          : 'Nominal Canopy Signature'}
+                        {displayedPrediction.actionHint ||
+                          (displayedPrediction.oodStatus === 'out_of_distribution'
+                            ? 'OOD / Sensor Calibration Alert'
+                            : displayedPrediction.predictedClass === 'Drought Stress'
+                            ? 'Stress Action Flagged — Inspect Irrigation & Red-Edge'
+                            : 'Nominal Canopy Signature')}
                       </div>
                       <p className="leading-relaxed opacity-90">{displayedPrediction.oodReason}</p>
                     </div>
@@ -935,11 +993,11 @@ export const Workbench: React.FC<WorkbenchProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <h1 className="text-xl font-bold text-slate-900">
-                    Calendar-Day Multi-Horizon NDVI Forecast
+                    Next 1–3 Scan Horizon NDVI Forecast (Calendar-Day Mapped)
                   </h1>
-                  <p className="text-xs text-slate-500">
-                    Lag-Feature RF (W=3) vs Ridge, Linear-Trend, and Persistence with 90% conformal
-                    prediction bands
+                  <p className="text-xs text-slate-700">
+                    Lag-Feature RF (W=3) vs Ridge, Linear-Trend, and Persistence with 90% prediction
+                    intervals (decision support for trial teams)
                   </p>
                 </div>
 
@@ -1473,6 +1531,463 @@ export const Workbench: React.FC<WorkbenchProps> = ({
             </div>
           )}
 
+          {/* 1B. Multi-Plant Stress Heatmap */}
+          {activeTab === 'heatmap' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h1 className="text-xl font-bold text-slate-900">
+                    Multi-Plant Stress Heatmap (Plant_ID × Scan_Date)
+                  </h1>
+                  <p className="text-xs text-slate-700">
+                    Compare stress probability across all plants and dates at a glance. Click any
+                    tile to inspect that spectrum and its SHAP drivers.
+                  </p>
+                </div>
+
+                {uniqueGenotypes.length > 0 && (
+                  <select
+                    value={heatmapGenotypeFilter}
+                    onChange={(e) => setHeatmapGenotypeFilter(e.target.value)}
+                    className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
+                  >
+                    <option value="">All Genotypes ({uniquePlants.length} plants)</option>
+                    {uniqueGenotypes.map((g) => (
+                      <option key={g} value={g}>
+                        Genotype: {g}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              {scans.length === 0 ? (
+                <div className="p-8 bg-white border border-slate-200 rounded-lg text-xs text-slate-600">
+                  No scans in active trial. Upload a CSV to populate the plant heatmap.
+                </div>
+              ) : (
+                <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+                  <div className="flex flex-wrap items-center gap-4 text-xs text-slate-700">
+                    <span className="font-semibold">Stress Risk Scale:</span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-3.5 h-3.5 rounded bg-emerald-100 border border-emerald-300 inline-block" />
+                      Low (&lt; 45%)
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-3.5 h-3.5 rounded bg-amber-100 border border-amber-300 inline-block" />
+                      Borderline (45–64%)
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-3.5 h-3.5 rounded bg-rose-200 border border-rose-400 inline-block" />
+                      Elevated (&ge; 65%)
+                    </span>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-slate-700">
+                          <th className="py-2 pr-4 text-left font-semibold sticky left-0 bg-white">
+                            Plant / Genotype
+                          </th>
+                          {uniqueDates.map((d) => (
+                            <th
+                              key={d}
+                              className="px-2 py-2 text-center font-mono text-[11px] whitespace-nowrap"
+                            >
+                              {d}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {uniquePlants
+                          .filter((pid) => {
+                            if (!heatmapGenotypeFilter) return true;
+                            const first = scans.find((s) => s.plantId === pid);
+                            return first?.genotype === heatmapGenotypeFilter;
+                          })
+                          .map((pid) => {
+                            const plantScans = scans.filter((s) => s.plantId === pid);
+                            const meta = plantScans[0];
+                            return (
+                              <tr key={pid}>
+                                <td className="py-2 pr-4 sticky left-0 bg-white whitespace-nowrap">
+                                  <div className="font-mono font-semibold text-slate-900">
+                                    {pid}
+                                  </div>
+                                  <div className="text-[11px] text-slate-600">
+                                    {meta?.genotype} · {meta?.treatment}
+                                  </div>
+                                </td>
+                                {uniqueDates.map((d) => {
+                                  const cell = plantScans.find((s) => s.scanDate === d);
+                                  if (!cell) {
+                                    return (
+                                      <td key={d} className="p-1 text-center text-slate-300">
+                                        —
+                                      </td>
+                                    );
+                                  }
+                                  const prob = cell.prediction.stressProbability;
+                                  const tileTone =
+                                    prob >= 0.65
+                                      ? 'bg-rose-200/90 border-rose-400 text-rose-950 hover:bg-rose-300'
+                                      : prob >= 0.45
+                                      ? 'bg-amber-100 border-amber-300 text-amber-950 hover:bg-amber-200'
+                                      : 'bg-emerald-100 border-emerald-300 text-emerald-950 hover:bg-emerald-200';
+                                  return (
+                                    <td key={d} className="p-1 text-center">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setSelectedScanId(cell.id);
+                                          setActiveTab('prediction');
+                                        }}
+                                        title={`${pid} (${d}) · Stress ${(prob * 100).toFixed(0)}% · NDVI ${cell.indices.ndvi.toFixed(3)}`}
+                                        className={`w-14 py-1.5 px-1 rounded border font-mono text-[11px] font-semibold tabular-nums transition-colors ${tileTone}`}
+                                      >
+                                        {(prob * 100).toFixed(0)}%
+                                      </button>
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            );
+                          })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 6B. Threshold Alert Rules & Triggered Plants */}
+          {activeTab === 'alerts' && (
+            <div className="space-y-6">
+              <div>
+                <h1 className="text-xl font-bold text-slate-900">
+                  Trial Threshold Alert Rules & Flagged Plants
+                </h1>
+                <p className="text-xs text-slate-700">
+                  Configure stress-probability and NDVI floor alerts for{' '}
+                  <strong>{activeTrial?.name ?? 'the active trial'}</strong>. Rules are saved per
+                  organization trial and logged in the audit trail.
+                </p>
+              </div>
+
+              {alertRule && (
+                <div className="grid lg:grid-cols-12 gap-6 items-start">
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!selectedTrialId) return;
+                      setSavingAlertRule(true);
+                      setAlertSaveNotice(null);
+                      try {
+                        await api.saveTrialAlerts(selectedTrialId, {
+                          emailRecipient: alertRule.emailRecipient,
+                          stressThreshold: alertRule.stressThreshold,
+                          ndviFloor: alertRule.ndviFloor,
+                          enabled: alertRule.enabled,
+                        });
+                        const refreshed = await api.getTrialAlerts(selectedTrialId);
+                        setAlertRule(refreshed.rule);
+                        setTriggeredAlerts(refreshed.triggeredAlerts);
+                        setAlertSaveNotice('Alert rule saved and evaluated against latest plant scans.');
+                      } catch (err) {
+                        setErrorMsg(
+                          err instanceof Error ? err.message : 'Unable to save alert rule.'
+                        );
+                      } finally {
+                        setSavingAlertRule(false);
+                      }
+                    }}
+                    className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-5 space-y-4 text-xs"
+                  >
+                    <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+                      <span className="font-bold text-sm text-slate-900">Alert Thresholds</span>
+                      <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-slate-800">
+                        <input
+                          type="checkbox"
+                          checked={alertRule.enabled}
+                          onChange={(e) =>
+                            setAlertRule({ ...alertRule, enabled: e.target.checked })
+                          }
+                          className="accent-emerald-700"
+                        />
+                        <span>Enabled</span>
+                      </label>
+                    </div>
+
+                    {alertSaveNotice && (
+                      <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded text-emerald-900">
+                        {alertSaveNotice}
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block font-medium text-slate-800 mb-1">
+                        Notification Email Recipient
+                      </label>
+                      <input
+                        type="email"
+                        required
+                        value={alertRule.emailRecipient}
+                        onChange={(e) =>
+                          setAlertRule({ ...alertRule, emailRecipient: e.target.value })
+                        }
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-emerald-700"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between font-medium text-slate-800 mb-1">
+                        <span>Stress Probability Trigger</span>
+                        <span className="font-mono font-bold text-emerald-800">
+                          &ge; {(alertRule.stressThreshold * 100).toFixed(0)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.35}
+                        max={0.9}
+                        step={0.05}
+                        value={alertRule.stressThreshold}
+                        onChange={(e) =>
+                          setAlertRule({ ...alertRule, stressThreshold: Number(e.target.value) })
+                        }
+                        className="w-full accent-emerald-700"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between font-medium text-slate-800 mb-1">
+                        <span>NDVI Floor Trigger</span>
+                        <span className="font-mono font-bold text-emerald-800">
+                          &le; {alertRule.ndviFloor.toFixed(2)}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.25}
+                        max={0.8}
+                        step={0.02}
+                        value={alertRule.ndviFloor}
+                        onChange={(e) =>
+                          setAlertRule({ ...alertRule, ndviFloor: Number(e.target.value) })
+                        }
+                        className="w-full accent-emerald-700"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={savingAlertRule}
+                      className="w-full py-2.5 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded-md disabled:opacity-50"
+                    >
+                      {savingAlertRule ? 'Saving...' : 'Save & Evaluate Thresholds'}
+                    </button>
+                  </form>
+
+                  <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+                    <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+                      <span className="text-sm font-bold text-slate-900">
+                        Triggered Plant Alerts ({triggeredAlerts.length})
+                      </span>
+                      <span className="text-xs text-slate-600">
+                        Digest target: <code className="font-mono">{alertRule.emailRecipient}</code>
+                      </span>
+                    </div>
+
+                    {triggeredAlerts.length === 0 ? (
+                      <div className="p-6 bg-emerald-50/50 border border-emerald-200 rounded text-xs text-emerald-900">
+                        No plants in this trial currently breach the configured alert thresholds.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs">
+                          <thead className="bg-slate-50 border-b border-slate-200 text-slate-700">
+                            <tr>
+                              <th className="px-3 py-2 text-left">Plant</th>
+                              <th className="px-3 py-2 text-left">Latest Scan</th>
+                              <th className="px-3 py-2 text-right">NDVI</th>
+                              <th className="px-3 py-2 text-right">Stress Prob.</th>
+                              <th className="px-3 py-2 text-left">Trigger Reason</th>
+                              <th className="px-3 py-2 text-right">Action</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {triggeredAlerts.map((al) => (
+                              <tr key={al.plantId}>
+                                <td className="px-3 py-2 font-mono font-semibold text-slate-900">
+                                  {al.plantId}
+                                </td>
+                                <td className="px-3 py-2 font-mono text-slate-700">{al.scanDate}</td>
+                                <td className="px-3 py-2 font-mono text-right">
+                                  {al.ndvi.toFixed(3)}
+                                </td>
+                                <td className="px-3 py-2 font-mono text-right font-semibold text-amber-800">
+                                  {(al.stressProbability * 100).toFixed(0)}%
+                                </td>
+                                <td className="px-3 py-2 text-slate-700">{al.reasons.join(' · ')}</td>
+                                <td className="px-3 py-2 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const match = scans.find((s) => s.plantId === al.plantId);
+                                      if (match) setSelectedScanId(match.id);
+                                      setActiveTab('prediction');
+                                    }}
+                                    className="font-semibold text-emerald-800 hover:underline"
+                                  >
+                                    Inspect
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 6C. Lab API Access & Key Management */}
+          {activeTab === 'api_access' && (
+            <div className="space-y-6">
+              <div>
+                <h1 className="text-xl font-bold text-slate-900">
+                  Phenotyping Lab API Access (<code className="font-mono">POST /api/v1/predict</code>)
+                </h1>
+                <p className="text-xs text-slate-700">
+                  Generate tenant-isolated API keys for automated spectrometer or LIMS pipelines.
+                  Keys are SHA-256 hashed at rest; raw tokens are displayed once on creation.
+                </p>
+              </div>
+
+              <div className="grid lg:grid-cols-12 gap-6 items-start">
+                <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+                  <h3 className="text-sm font-bold text-slate-900">Create New API Key</h3>
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      try {
+                        const created = await api.createApiKey(newKeyLabel);
+                        setFreshRawKey(created.rawKey);
+                        setCopiedKey(false);
+                        const list = await api.getApiKeys();
+                        setApiKeys(list.keys);
+                      } catch (err) {
+                        setErrorMsg(
+                          err instanceof Error ? err.message : 'Unable to create API key.'
+                        );
+                      }
+                    }}
+                    className="flex gap-2"
+                  >
+                    <input
+                      type="text"
+                      required
+                      value={newKeyLabel}
+                      onChange={(e) => setNewKeyLabel(e.target.value)}
+                      placeholder="Key label (e.g., Greenhouse Scanner)"
+                      className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:border-emerald-700"
+                    />
+                    <button
+                      type="submit"
+                      className="px-3.5 py-2 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded-md whitespace-nowrap"
+                    >
+                      Generate Key
+                    </button>
+                  </form>
+
+                  {freshRawKey && (
+                    <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-md space-y-2 text-xs">
+                      <div className="font-semibold text-amber-950">
+                        Copy your API key now—it will not be shown again:
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <code className="flex-1 p-2 bg-white border border-amber-200 rounded font-mono text-[11px] break-all text-slate-900">
+                          {freshRawKey}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(freshRawKey);
+                            setCopiedKey(true);
+                          }}
+                          className="p-2 bg-white border border-amber-300 rounded hover:bg-amber-100 text-amber-950"
+                          aria-label="Copy API key"
+                        >
+                          {copiedKey ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="pt-2 border-t border-slate-200 space-y-2">
+                    <div className="text-xs font-semibold text-slate-800">Active Tenant Keys</div>
+                    {apiKeys.length === 0 ? (
+                      <p className="text-xs text-slate-600">No API keys created yet.</p>
+                    ) : (
+                      <div className="divide-y divide-slate-100 text-xs">
+                        {apiKeys.map((k) => (
+                          <div key={k.id} className="py-2 flex items-center justify-between gap-2">
+                            <div>
+                              <div className="font-semibold text-slate-900">{k.label}</div>
+                              <div className="font-mono text-[11px] text-slate-600">
+                                {k.key_prefix}… · Created {k.created_at.slice(0, 10)}
+                                {k.last_used_at ? ` · Last used ${k.last_used_at.slice(0, 10)}` : ''}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await api.revokeApiKey(k.id);
+                                const list = await api.getApiKeys();
+                                setApiKeys(list.keys);
+                              }}
+                              className="px-2.5 py-1 text-rose-700 hover:bg-rose-50 border border-rose-200 rounded"
+                            >
+                              Revoke
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="lg:col-span-7 bg-[#0B1B15] text-emerald-50 border border-emerald-900 rounded-lg p-5 space-y-4 text-xs">
+                  <div className="font-semibold text-white">
+                    Example Lab Pipeline Integration (cURL & Python)
+                  </div>
+                  <pre className="p-3 bg-[#07130F] border border-emerald-900/80 rounded overflow-x-auto font-mono text-[11px] text-emerald-200">
+{`curl -X POST http://localhost:3000/api/v1/predict \\
+  -H "Content-Type: application/json" \\
+  -H "X-API-Key: ${freshRawKey ?? 'ts_live_YOUR_API_KEY'}" \\
+  -d '{
+    "plantId": "GH-PLOT-04",
+    "wavelengths": [365, 405, 450, 490, 515, 590, 660, 700, 850, 970],
+    "reflectance": [0.061, 0.055, 0.066, 0.081, 0.128, 0.145, 0.121, 0.244, 0.405, 0.422]
+  }'`}
+                  </pre>
+                  <p className="text-emerald-200/90 leading-relaxed">
+                    Every API call returns calibrated drought-stress probability, 90% conformal
+                    prediction set, vegetation indices (NDVI, OSAVI, NDRE, REP), out-of-distribution
+                    check, and top SHAP spectral drivers—and records an audit event in your tenant
+                    workspace.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* 7. Model Card Page */}
           {activeTab === 'model_card' && modelCard && (
             <div className="space-y-6">
@@ -1607,6 +2122,27 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                       </div>
                     )}
                   </div>
+
+                  {adminOverview.analyticsSummary && adminOverview.analyticsSummary.length > 0 && (
+                    <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Privacy-Friendly Landing Click Analytics (Zero Cookies / Aggregate Counts)
+                      </h3>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+                        {adminOverview.analyticsSummary.map((ev) => (
+                          <div
+                            key={ev.event_name}
+                            className="p-3 bg-slate-50 border border-slate-200 rounded"
+                          >
+                            <div className="text-[11px] text-slate-700 truncate">{ev.event_name}</div>
+                            <div className="text-lg font-bold text-emerald-800 mt-0.5">
+                              {ev.count}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
